@@ -62,10 +62,10 @@ Set `TTS_BATCH_ENABLED=false` (in `.env` for Docker, or the environment for `mak
 
 Docker's Linux containers cannot use Apple's Metal/MPS GPU through container GPU passthrough. For Apple GPU acceleration, run the TTS worker **natively on macOS** and keep Blazor in Docker. The pinned Chatterbox implementation loads non-CUDA checkpoints through CPU before moving the model to MPS. [Docker GPU documentation](https://docs.docker.com/desktop/features/gpu/), [Chatterbox source](https://github.com/resemble-ai/chatterbox/blob/5de7a54aa4e5e2baadb0182dde554908b48b85c2/src/chatterbox/mtl_tts.py)
 
-Install Python 3.11 and FFmpeg (for example `brew install python@3.11 ffmpeg`), then:
+Install the native dependencies once. `make mac-install` uses Homebrew to install Python 3.11 and FFmpeg when they are missing, then runs `make mac-setup` (with your own Python 3.11 and FFmpeg, run `make mac-setup` instead):
 
 ```sh
-make mac-setup
+make mac-install
 make mac-worker  # keep this terminal open
 ```
 
@@ -143,6 +143,7 @@ The first launch starts empty; Docker and `make mac-worker` data are not importe
 | `make docker-shell` / `make docker-exec` | Open a new/running .NET SDK shell. |
 | `make dotnet ARGS="build"` | Run a .NET CLI command in the SDK container. |
 | `make get-url` | Print the published UI and worker health addresses. |
+| `make mac-install` | Install Python 3.11 and FFmpeg with Homebrew when missing, then run `make mac-setup`. |
 | `make mac-setup` | Create native macOS Python environment and install pinned dependencies. |
 | `make mac-worker` | Run native worker with automatic device selection. |
 | `make mac-up` / `make mac-down` | Start/stop Docker web host for the native worker. |

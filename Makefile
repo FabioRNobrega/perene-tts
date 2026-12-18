@@ -3,7 +3,7 @@ COMPOSE_PROJECT ?= perene-tts
 ARGS ?=
 DOCKER_COMPOSE = $(COMPOSE) -p $(COMPOSE_PROJECT)
 
-.PHONY: help docker-build docker-run docker-run-bg docker-down docker-reset docker-logs docker-ps docker-shell docker-exec dotnet docker-test docker-check get-url build up down logs ps test check mac-setup mac-worker mac-up mac-down desktop-mac desktop-dmg desktop-run desktop-smoke desktop-icon
+.PHONY: help docker-build docker-run docker-run-bg docker-down docker-reset docker-logs docker-ps docker-shell docker-exec dotnet docker-test docker-check get-url build up down logs ps test check mac-setup mac-install mac-worker mac-up mac-down desktop-mac desktop-dmg desktop-run desktop-smoke desktop-icon
 help:
 	@printf '%s\n' \
 		'make docker-build       Build frontend and TTS images' \
@@ -19,7 +19,7 @@ help:
 		'make test               Run worker pytest, web xUnit tests, and compile the frontend' \
 		'make docker-check       Validate standard and Mac Compose configurations' \
 		'make get-url            Show the published browser and worker URLs' \
-		'Apple Metal: mac-setup, mac-worker, mac-up, mac-down' \
+		'Apple Metal: mac-install (or mac-setup), mac-worker, mac-up, mac-down' \
 		'make desktop-mac        Build dist/Perene TTS.app and its zip in Docker (nothing installed on the Mac)' \
 		'make desktop-dmg        Pack the built app into dist/Perene-TTS-<version>-macos-arm64.dmg (on the Mac)' \
 		'make desktop-run        Open the built app (on the Mac)' \
@@ -69,6 +69,8 @@ ps: docker-ps
 test: docker-test
 check: docker-check
 
+mac-install:
+	bash scripts/mac-worker.sh install
 mac-setup:
 	bash scripts/mac-worker.sh setup
 mac-worker:
