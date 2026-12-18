@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import gc
 import json
 import logging
 from pathlib import Path
@@ -174,6 +175,8 @@ class ChatterboxEngine:
             self._model.prepare_conditionals(str(reference_path))
         except Exception as error:
             raise SynthesisError(_concise_error(error)) from error
+        finally:
+            release_device_memory(self.device)
 
     def save_conditioning(self, path: Path) -> None:
         self._require_ready()
@@ -247,6 +250,10 @@ class ChatterboxEngine:
                             top_p=TOP_P,
                         )
                 waveforms.append(waveform.cpu())
+                del waveform
+                # Each chunk has a different length, so the MPS caching allocator would otherwise keep every
+                # odd-sized buffer until a long batch exceeds the GPU limit and every later chunk fails.
+                release_device_memory(self.device)
                 if progress_callback is not None:
                     progress_callback(index + 1, len(chunks))
                 if index < len(chunks) - 1:
@@ -274,6 +281,8 @@ class ChatterboxEngine:
             raise
         except Exception as error:
             raise SynthesisError(_concise_error(error)) from error
+        finally:
+            release_device_memory(self.device)
 
     def _require_ready(self) -> None:
         if not self.ready:
@@ -297,6 +306,21 @@ def verify_bundled_model(model_dir: Path, model_revision: str) -> Path:
         LOGGER.error("Bundled model check failed in %s: %s", model_dir, error)
         raise SynthesisError(BUNDLED_MODEL_ERROR) from error
     return model_dir
+
+
+def release_device_memory(device: str) -> None:
+    """Return cached accelerator buffers to the system between chunks; a no-op beyond gc on CPU."""
+    gc.collect()
+    try:
+        import torch
+
+        if device == "mps" and torch.backends.mps.is_available():
+            torch.mps.synchronize()
+            torch.mps.empty_cache()
+        elif device.startswith("cuda") and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        LOGGER.debug("Could not release %s memory", device, exc_info=True)
 
 
 def _concise_error(error: Exception) -> str:
