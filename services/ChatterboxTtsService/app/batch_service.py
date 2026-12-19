@@ -22,6 +22,8 @@ from .voice_store import sha256_file
 LOGGER = logging.getLogger(__name__)
 ACTIVE_STATES = ("running", "pausing", "stopping")
 STOPPED_MESSAGE = "Stopped. Completed tracks were kept."
+MEMORY_RESTART_MESSAGE = "Restarting the voice engine to free GPU memory"
+MEMORY_PAUSED_MESSAGE = "Paused: the GPU ran out of memory. Restart the worker, then resume."
 
 
 class InvalidTransition(RuntimeError):
@@ -246,6 +248,21 @@ class BatchService:
     def fail_track(self, batch_id: str, number: int, message: str) -> str:
         def change(manifest):
             return self._settle(self._with_track(manifest, number, state="failed", chunks_done=0, error=message))
+        return self._mutate(batch_id, change).state
+
+    def suspend_for_memory(self, batch_id: str, number: int, restarting: bool) -> str:
+        """Device memory is full: keep the track's checkpoints and continue later instead of failing it.
+
+        `restarting` re-queues the batch for a fresh worker process (startup recovery resumes it); otherwise
+        the batch pauses until someone restarts the worker. A user's pause or stop request still wins."""
+        def change(manifest):
+            if manifest.state != "running":
+                return self._settle(manifest)
+            tracks = tuple(replace(track, state="pending") if track.number == number else track
+                           for track in manifest.tracks)
+            if restarting:
+                return replace(manifest, state="queued", message=MEMORY_RESTART_MESSAGE, tracks=tracks)
+            return replace(manifest, state="paused", message=MEMORY_PAUSED_MESSAGE, tracks=tracks)
         return self._mutate(batch_id, change).state
 
     def finish(self, batch_id: str) -> str:

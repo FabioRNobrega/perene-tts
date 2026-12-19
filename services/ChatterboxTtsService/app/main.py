@@ -6,6 +6,7 @@ import io
 import logging
 import os
 import asyncio
+import signal
 from pathlib import Path
 import tempfile
 import threading
@@ -150,6 +151,18 @@ def batch_enabled() -> bool:
     return os.getenv("TTS_BATCH_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off")
 
 
+def worker_restarter(marker: str | None):
+    """With TTS_RESTART_FILE set by a supervisor loop, write the file and shut down gracefully so it restarts us."""
+    if not marker:
+        return None
+
+    def restart() -> None:
+        Path(marker).write_text("free device memory\n", encoding="utf-8")
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    return restart
+
+
 def create_app(studio: StudioService | None = None, batches: BatchService | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
@@ -165,7 +178,8 @@ def create_app(studio: StudioService | None = None, batches: BatchService | None
             app.state.batches.recover()
             if app.state.batches.enabled:
                 runner = BatchRunner(app.state.batches, engine, app.state.studio.gate,
-                                     app.state.studio.select_voice, encode_mp3)
+                                     app.state.studio.select_voice, encode_mp3,
+                                     restart_worker=worker_restarter(os.getenv("TTS_RESTART_FILE")))
                 runner.start()
 
             def load_then_wake():

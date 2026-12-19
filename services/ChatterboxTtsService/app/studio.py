@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 from .audio_validation import validate_reference, validate_output, pcm_wav_metrics
 from .chunking import chunk_text
-from .engine import SynthesisEngine, SynthesisError
+from .engine import DeviceMemoryError, SynthesisEngine, SynthesisError
 from .operation_gate import BusyError, OperationGate
 from .voice_store import LocalVoiceStore, VoiceCompatibility
 
@@ -253,6 +253,8 @@ class StudioService:
                 self.engine.load_conditioning(decision.conditioning_path)
                 self.gate.conditioning_owner = decision.voice_id
                 return
+            except DeviceMemoryError:
+                raise  # A full GPU says nothing about the saved conditioning; never rebuild it for that.
             except SynthesisError:
                 decision = self.store.require_regeneration(decision)
         temporary = self.store.temporary_conditioning_path(decision.voice_id)

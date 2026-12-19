@@ -49,6 +49,7 @@ Limits: 1–200 files, each valid UTF-8 (a leading BOM is ignored), 1–200,000 
 
 - **Pause** finishes the current chunk (≤ 280 characters), saves it as a checkpoint, and releases the voice engine. **Resume** continues from the next unsynthesized chunk, even after a worker restart.
 - **Stop** (after a confirmation) discards the current track's partial progress, keeps completed tracks, and never touches your original files. **Retry** on a failed or stopped batch regenerates only tracks whose MP3 is missing or fails its checksum; a failed track can also be retried alone.
+- **GPU out of memory** never fails a track: its finished chunks are kept. Under `make mac-worker`, the worker restarts itself between chunks (or right after the error) and the batch continues from its checkpoints; elsewhere the batch pauses with a message, and you resume it after restarting the worker.
 - **Download all** returns `<Batch name>.zip` with every completed `<Batch name> NNN.mp3`. Each track also plays and downloads individually. **Delete** (not available while running) permanently removes the batch's uploaded text, checkpoints, and tracks.
 - Batches run one at a time in creation order. While a batch runs, voice tests and text generation still start: they wait at most one chunk (“Waiting for the batch to reach a safe point”), run first, and the batch reloads its own voice afterwards.
 - If the worker restarts, interrupted batches return to the queue and continue automatically once the model is ready, from their last checkpoint. Paused batches stay paused. Pause a batch if you want the CPU back.
@@ -78,6 +79,8 @@ make mac-up
 Open the same localhost web URL. `TTS_DEVICE=auto` selects CUDA if available, otherwise MPS, otherwise CPU. The studio reports the selected device. Native macOS enables PyTorch's CPU fallback for unsupported MPS operations. You can require MPS with `TTS_DEVICE=mps make mac-worker`; this fails clearly if unavailable. This uses the available Apple GPU, but is not a claim of a measured optimal configuration or Neural Engine acceleration.
 
 The native worker listens on port 5081 on the host so Docker Desktop can reach `host.docker.internal`. Use this mode on a trusted machine/network; there is no login on the worker. `TTS_HOST` can override the bind address when your network setup permits it. `make mac-down` stops the Mac web container; Ctrl+C stops the native worker.
+
+On Apple silicon, PyTorch may let the GPU grow to 1.7× its recommended working set, which is more than the RAM of a 24 GB Mac, so `make mac-worker` caps it at 0.8× (`PYTORCH_MPS_HIGH_WATERMARK_RATIO`, cache freeing from 0.6× via `PYTORCH_MPS_LOW_WATERMARK_RATIO`). Metal also keeps memory that PyTorch cannot free, and it grows over a long batch. When the GPU holds more than 90% of the cap after a chunk (`TTS_MPS_RESTART_FRACTION`), or a chunk runs out of memory, the worker exits and `make mac-worker` starts a fresh one that resumes the batch; expect about a minute's pause each time.
 
 Pure Docker mode (`make docker-run-bg`) uses CPU and does not force amd64 emulation on Apple Silicon. ARM64 and native MPS need target-device validation; only Linux x86-64 can be exercised on this development Steam Deck. Stop the regular Docker stack with `make docker-down` before switching modes because both web modes use the same port.
 

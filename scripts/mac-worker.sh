@@ -40,8 +40,19 @@ run)
     # pushes macOS into swap. Cap it near the working set and start freeing cached buffers earlier.
     export PYTORCH_MPS_HIGH_WATERMARK_RATIO="${PYTORCH_MPS_HIGH_WATERMARK_RATIO:-0.8}"
     export PYTORCH_MPS_LOW_WATERMARK_RATIO="${PYTORCH_MPS_LOW_WATERMARK_RATIO:-0.6}"
-    # Explicit opt-in binding for Docker Desktop to reach the native host worker.
-    exec .venv/bin/python -m uvicorn app.main:app --host "${TTS_HOST:-0.0.0.0}" --port 5081 --workers 1
+    # Metal also keeps memory PyTorch cannot free; when it nears the cap, the worker writes this file and exits
+    # between chunks, and this loop starts a fresh process that resumes the batch from its checkpoints.
+    mkdir -p "$TTS_DATA_DIR"
+    export TTS_RESTART_FILE="$TTS_DATA_DIR/.restart-worker"
+    rm -f "$TTS_RESTART_FILE"
+    while true; do
+        status=0
+        # Explicit opt-in binding for Docker Desktop to reach the native host worker.
+        .venv/bin/python -m uvicorn app.main:app --host "${TTS_HOST:-0.0.0.0}" --port 5081 --workers 1 || status=$?
+        [[ -f "$TTS_RESTART_FILE" ]] || exit "$status"
+        rm -f "$TTS_RESTART_FILE"
+        echo "Restarting the worker to free GPU memory; the batch resumes from its checkpoints."
+    done
     ;;
 *) echo "Usage: $0 install|setup|run" >&2; exit 1 ;;
 esac

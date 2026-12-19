@@ -5,7 +5,7 @@ import wave
 
 import pytest
 
-from app.engine import SynthesisError, SynthesisResult
+from app.engine import DeviceMemoryError, SynthesisError, SynthesisResult
 
 
 def write_wav(path: Path, duration_seconds: float = 3.1, sample: int = 1000):
@@ -33,6 +33,8 @@ class FakeEngine:
         self.block = None
         self.fail = False
         self.fail_when = None
+        self.out_of_memory_when = None
+        self.exhausted = False
         self.before = None
 
     def prepare_conditioning(self, path):
@@ -52,12 +54,17 @@ class FakeEngine:
             assert self.block.wait(10)
         if self.fail or (self.fail_when is not None and self.fail_when(chunks)):
             raise SynthesisError("private internal path /secret")
+        if self.out_of_memory_when is not None and self.out_of_memory_when(chunks, seed_offset):
+            raise DeviceMemoryError("MPS backend out of memory")
         self.calls.append((language, " ".join(chunk.text for chunk in chunks)))
         self.offsets.append(seed_offset)
         write_wav(output)
         if progress is not None:
             progress(len(chunks), len(chunks))
         return SynthesisResult(16000, 3.1, len(chunks))
+
+    def memory_exhausted(self):
+        return self.exhausted
 
 
 def wait(client, job):

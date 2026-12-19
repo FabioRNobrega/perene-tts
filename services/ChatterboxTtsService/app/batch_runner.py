@@ -13,7 +13,7 @@ from .audio_validation import pcm_wav_metrics, validate_output
 from .batch_manifest import BatchManifest, BatchTrack
 from .batch_service import BatchService
 from .chunking import chunk_text
-from .engine import SynthesisEngine
+from .engine import DeviceMemoryError, SynthesisEngine
 from .operation_gate import OperationGate
 from .studio import CHUNK_CHARS, PARAGRAPH_SILENCE_MS, SENTENCE_SILENCE_MS
 from .voice_store import sha256_file
@@ -39,6 +39,7 @@ class BatchRunner:
         select_voice: Callable[[str], None],
         encode_mp3: Callable[..., None],
         poll_seconds: float = 5.0,
+        restart_worker: Callable[[], None] | None = None,
     ) -> None:
         self.service = service
         self.engine = engine
@@ -46,6 +47,10 @@ class BatchRunner:
         self.select_voice = select_voice
         self.encode_mp3 = encode_mp3
         self.poll_seconds = poll_seconds
+        # Set when a supervisor restarts this process on request; the fresh process resumes from checkpoints.
+        self.restart_worker = restart_worker
+        # Chunks converted by this process; a restart before any success could loop forever.
+        self.chunks_converted = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -100,6 +105,9 @@ class BatchRunner:
             return self._track(manifest, track)
         except KeyError:
             raise
+        except DeviceMemoryError:
+            LOGGER.warning("Batch %s track %03d ran out of device memory", batch_id, number)
+            return self._free_memory(batch_id, number)
         except Exception as error:
             LOGGER.exception("Batch %s track %03d failed", batch_id, number)
             self.service.clear_work(batch_id, number)
@@ -134,9 +142,12 @@ class BatchRunner:
             validate_output(temporary)
             os.replace(temporary, work / f"chunk-{index:05d}.wav")
             LOGGER.info("Batch %s track %03d chunk %s/%s", batch_id, number, index + 1, len(chunks))
+            self.chunks_converted += 1
             state = self.service.chunk_done(batch_id, number, index + 1, time.monotonic() - started)
             if state != "running":
                 return state
+            if self.restart_worker is not None and self.engine.memory_exhausted():
+                return self._free_memory(batch_id, number)
         wav = work / "track.wav"
         assemble_chunks([work / f"chunk-{index:05d}.wav" for index in range(len(chunks))], chunks, wav,
                         SENTENCE_SILENCE_MS, PARAGRAPH_SILENCE_MS)
@@ -153,6 +164,17 @@ class BatchRunner:
         state = self.service.complete_track(batch_id, number, digest, duration)
         self.service.clear_work(batch_id, number)
         LOGGER.info("Batch %s track %03d completed", batch_id, number)
+        return state
+
+    def _free_memory(self, batch_id: str, number: int) -> str:
+        """Keep the track's checkpoints; restart into a fresh process when supervised, otherwise pause."""
+        restarting = self.restart_worker is not None and self.chunks_converted > 0
+        state = self.service.suspend_for_memory(batch_id, number, restarting)
+        if restarting and state == "queued":
+            LOGGER.warning("Batch %s track %03d restarts the worker to free device memory", batch_id, number)
+            # Stop first so this process never claims the batch again before it exits.
+            self._stop.set()
+            self.restart_worker()
         return state
 
     def _prepare_checkpoints(self, manifest: BatchManifest, track: BatchTrack, work: Path) -> int:

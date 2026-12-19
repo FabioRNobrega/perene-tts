@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import gc
 import json
 import logging
+import os
 from pathlib import Path
 import random
 import threading
@@ -33,10 +34,19 @@ MIN_P = 0.05
 TOP_P = 1.0
 MODEL_MANIFEST = "model-manifest.json"
 BUNDLED_MODEL_ERROR = "The bundled voice model is missing or damaged. Reinstall Perene TTS."
+# Share of the MPS limit at which a supervised worker restarts between chunks. Metal keeps memory outside
+# PyTorch's allocator (shown as "other allocations") that empty_cache() cannot free, and it grows slowly until
+# the limit is reached. After its first long chunk a fresh process already holds ~75% of a 0.8-ratio limit on
+# a 24 GB Mac, so restart only once that has grown well beyond it; TTS_MPS_RESTART_FRACTION overrides this.
+MPS_RESTART_FRACTION = 0.9
 
 
 class SynthesisError(RuntimeError):
     pass
+
+
+class DeviceMemoryError(SynthesisError):
+    """The accelerator ran out of memory; the work is retryable in a fresh process."""
 
 
 @dataclass(frozen=True)
@@ -77,6 +87,8 @@ class SynthesisEngine(Protocol):
         *,
         seed_offset: int = 0,
     ) -> SynthesisResult: ...
+
+    def memory_exhausted(self) -> bool: ...
 
 
 class ChatterboxEngine:
@@ -174,7 +186,7 @@ class ChatterboxEngine:
         try:
             self._model.prepare_conditionals(str(reference_path))
         except Exception as error:
-            raise SynthesisError(_concise_error(error)) from error
+            raise _synthesis_error(error) from error
         finally:
             release_device_memory(self.device)
 
@@ -185,7 +197,7 @@ class ChatterboxEngine:
                 raise RuntimeError("Voice conditioning has not been prepared")
             self._model.conds.save(path)
         except Exception as error:
-            raise SynthesisError(_concise_error(error)) from error
+            raise _synthesis_error(error) from error
 
     def load_conditioning(self, path: Path) -> None:
         self._require_ready()
@@ -199,7 +211,7 @@ class ChatterboxEngine:
                 path, map_location=self.device
             ).to(self.device)
         except Exception as error:
-            raise SynthesisError(_concise_error(error)) from error
+            raise _synthesis_error(error) from error
 
     def synthesize(
         self,
@@ -280,9 +292,19 @@ class ChatterboxEngine:
         except SynthesisError:
             raise
         except Exception as error:
-            raise SynthesisError(_concise_error(error)) from error
+            raise _synthesis_error(error) from error
         finally:
             release_device_memory(self.device)
+
+    def memory_exhausted(self) -> bool:
+        """True when the device holds so much memory that a fresh process should continue the work."""
+        if self.device != "mps":
+            return False
+        try:
+            return mps_memory_exhausted(float(os.getenv("TTS_MPS_RESTART_FRACTION") or MPS_RESTART_FRACTION))
+        except Exception:
+            LOGGER.debug("Could not read MPS memory", exc_info=True)
+            return False
 
     def _require_ready(self) -> None:
         if not self.ready:
@@ -321,6 +343,28 @@ def release_device_memory(device: str) -> None:
             torch.cuda.empty_cache()
     except Exception:
         LOGGER.debug("Could not release %s memory", device, exc_info=True)
+
+
+def mps_memory_exhausted(fraction: float) -> bool:
+    import torch
+
+    # The limit PyTorch enforces: the recommended working set times the high watermark ratio (default 1.7).
+    ratio = float(os.getenv("PYTORCH_MPS_HIGH_WATERMARK_RATIO") or 1.7)
+    limit = torch.mps.recommended_max_memory() * ratio
+    if limit <= 0:
+        return False
+    used = torch.mps.driver_allocated_memory()
+    if used <= limit * fraction:
+        return False
+    LOGGER.warning("MPS holds %.2f GB of %.2f GB allowed", used / 2**30, limit / 2**30)
+    return True
+
+
+def _synthesis_error(error: Exception) -> SynthesisError:
+    message = _concise_error(error)
+    if "out of memory" in message.lower():
+        return DeviceMemoryError(message)
+    return SynthesisError(message)
 
 
 def _concise_error(error: Exception) -> str:

@@ -281,3 +281,100 @@ def test_paused_batch_releases_the_model_for_interactive_jobs(env):
     with env.studio.gate.batch_step():
         pass
     assert not env.runner.run_once()
+
+
+def supervised(env):
+    """A runner whose supervisor would restart the process; records restart requests instead."""
+    restarts = []
+    runner = BatchRunner(env.batches, env.engine, env.studio.gate, env.studio.select_voice, encode_mp3,
+                         restart_worker=lambda: restarts.append(True))
+    return runner, restarts
+
+
+def test_out_of_memory_without_supervisor_pauses_and_keeps_checkpoints(env):
+    batch_id = create(env, [chapter("ONE"), chapter("TWO", 1)])
+    env.engine.out_of_memory_when = lambda chunks, offset: offset == 2
+    assert env.runner.run_once()
+    paused = manifest(env, batch_id)
+    assert paused.state == "paused" and "ran out of memory" in paused.message
+    assert [track.state for track in paused.tracks] == ["pending", "pending"]
+    assert paused.tracks[0].chunks_done == 2 and paused.tracks[0].error is None
+    assert (env.repository.work_dir(batch_id, 1) / "chunk-00001.wav").is_file()
+    # The second track was never attempted: one full GPU no longer fails every remaining track.
+    assert track_texts(env, "TWO") == []
+    env.engine.out_of_memory_when = None
+    env.batches.resume(batch_id)
+    assert env.runner.run_once()
+    assert env.engine.offsets == [0, 1, 2, 0]
+    assert manifest(env, batch_id).state == "completed"
+
+
+def test_out_of_memory_with_supervisor_requeues_and_a_fresh_process_resumes(env):
+    batch_id = create(env, [chapter("ONE"), chapter("TWO", 1)])
+    runner, restarts = supervised(env)
+    env.engine.out_of_memory_when = lambda chunks, offset: offset == 2
+    assert runner.run_once()
+    queued = manifest(env, batch_id)
+    assert restarts == [True] and runner._stop.is_set()
+    assert queued.state == "queued" and "Restarting" in queued.message
+    assert queued.tracks[0].state == "pending" and queued.tracks[0].chunks_done == 2
+    env.engine.out_of_memory_when = None
+    env.batches.recover()
+    fresh, _ = supervised(env)
+    assert fresh.run_once()
+    assert env.engine.offsets == [0, 1, 2, 0]
+    assert manifest(env, batch_id).state == "completed"
+
+
+def test_memory_near_the_limit_restarts_between_chunks(env):
+    batch_id = create(env, [chapter("ONE")])
+    runner, restarts = supervised(env)
+    env.engine.before = lambda chunks, offset: setattr(env.engine, "exhausted", offset == 0)
+    assert runner.run_once()
+    queued = manifest(env, batch_id)
+    assert restarts == [True] and queued.state == "queued"
+    assert queued.tracks[0].chunks_done == 1 and env.engine.offsets == [0]
+
+
+def test_memory_check_is_skipped_without_a_supervisor(env):
+    batch_id = create(env, [chapter("ONE")])
+    env.engine.exhausted = True
+    assert env.runner.run_once()
+    assert manifest(env, batch_id).state == "completed"
+
+
+def test_out_of_memory_before_any_chunk_pauses_instead_of_restarting_forever(env):
+    batch_id = create(env, [chapter("ONE")])
+    runner, restarts = supervised(env)
+    env.engine.out_of_memory_when = lambda chunks, offset: True
+    assert runner.run_once()
+    assert restarts == [] and manifest(env, batch_id).state == "paused"
+
+
+def test_user_pause_wins_over_a_memory_restart(env):
+    batch_id = create(env, [chapter("ONE")])
+    runner, restarts = supervised(env)
+
+    def pause_then_run_out(chunks, offset):
+        if offset == 1:
+            env.batches.pause(batch_id)
+            env.engine.out_of_memory_when = lambda chunks, offset: True
+
+    env.engine.before = pause_then_run_out
+    assert runner.run_once()
+    paused = manifest(env, batch_id)
+    assert restarts == [] and paused.state == "paused" and paused.message == "Paused"
+    assert paused.tracks[0].chunks_done == 1
+
+
+def test_out_of_memory_while_loading_a_voice_never_rebuilds_its_conditioning(env):
+    from app.engine import DeviceMemoryError
+
+    def full(path):
+        raise DeviceMemoryError("MPS backend out of memory")
+
+    env.engine.load_conditioning = full
+    prepared = env.engine.prepared
+    with pytest.raises(DeviceMemoryError):
+        env.studio.select_voice(env.voice_id)
+    assert env.engine.prepared == prepared

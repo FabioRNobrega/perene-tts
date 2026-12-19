@@ -49,3 +49,52 @@ def test_release_failures_never_reach_synthesis(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "torch", torch)
     release_device_memory("mps")
+
+
+def test_out_of_memory_errors_become_device_memory_errors():
+    from app.engine import DeviceMemoryError, _synthesis_error
+
+    assert isinstance(_synthesis_error(RuntimeError("MPS backend out of memory (MPS allocated: 3.51 GB)")),
+                      DeviceMemoryError)
+    other = _synthesis_error(RuntimeError("shape mismatch"))
+    assert not isinstance(other, DeviceMemoryError) and str(other) == "shape mismatch"
+
+
+@pytest.mark.parametrize("used, expected", [(10 * 2**30, False), (11 * 2**30, True)])
+def test_mps_memory_is_exhausted_past_the_restart_fraction(monkeypatch, used, expected):
+    from app.engine import mps_memory_exhausted
+
+    torch = SimpleNamespace(mps=SimpleNamespace(recommended_max_memory=lambda: 18 * 2**30,
+                                                driver_allocated_memory=lambda: used))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setenv("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.8")
+    # Limit 18 GB x 0.8 = 14.4 GB; 75 % of it is 10.8 GB.
+    assert mps_memory_exhausted(0.75) is expected
+
+
+def test_disabled_mps_limit_never_requests_a_restart(monkeypatch):
+    from app.engine import mps_memory_exhausted
+
+    torch = SimpleNamespace(mps=SimpleNamespace(recommended_max_memory=lambda: 18 * 2**30,
+                                                driver_allocated_memory=lambda: 40 * 2**30))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setenv("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.0")
+    assert mps_memory_exhausted(0.75) is False
+
+
+def test_cpu_engine_never_reports_exhausted_memory():
+    from app.engine import ChatterboxEngine
+
+    assert ChatterboxEngine("revision", device="cpu").memory_exhausted() is False
+
+
+def test_worker_restarter_writes_the_marker_then_shuts_down_gracefully(monkeypatch, tmp_path):
+    import signal
+    from app.main import worker_restarter
+
+    signals = []
+    monkeypatch.setattr("os.kill", lambda pid, sig: signals.append(sig))
+    marker = tmp_path / ".restart-worker"
+    assert worker_restarter(None) is None and worker_restarter("") is None
+    worker_restarter(str(marker))()
+    assert marker.is_file() and signals == [signal.SIGTERM]
