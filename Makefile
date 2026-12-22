@@ -19,7 +19,15 @@ help:
 		'make test               Run worker pytest, web xUnit tests, and compile the frontend' \
 		'make docker-check       Validate standard and Mac Compose configurations' \
 		'make get-url            Show the published browser and worker URLs' \
-		'Apple Metal: mac-install (or mac-setup), mac-worker, mac-up, mac-down' \
+		'' \
+		'Mac web studio with Apple GPU (Metal/MPS): native worker + Docker frontend' \
+		'  1. make mac-install    Once: install Python 3.11/FFmpeg via Homebrew if missing, then the worker venv' \
+		'     make mac-setup      (or) only create/refresh the worker venv when Python 3.11 and FFmpeg exist' \
+		'  2. make mac-worker     Terminal 1: run the native worker on the GPU (TTS_DEVICE=auto|mps|cpu, port 5081)' \
+		'  3. make mac-up         Terminal 2: start the Blazor frontend in Docker, pointed at the native worker' \
+		'  4. open http://localhost:8082  (or your WEB_PORT); worker health: http://localhost:5081/health' \
+		'     make mac-down       Stop the frontend; stop the worker with Ctrl+C in terminal 1' \
+		'' \
 		'make desktop-mac        Build dist/Perene TTS.app and its zip in Docker (nothing installed on the Mac)' \
 		'make desktop-dmg        Pack the built app into dist/Perene-TTS-<version>-macos-arm64.dmg (on the Mac)' \
 		'make desktop-run        Open the built app (on the Mac)' \

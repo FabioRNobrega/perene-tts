@@ -47,8 +47,11 @@ run)
     rm -f "$TTS_RESTART_FILE"
     while true; do
         status=0
-        # Explicit opt-in binding for Docker Desktop to reach the native host worker.
-        .venv/bin/python -m uvicorn app.main:app --host "${TTS_HOST:-0.0.0.0}" --port 5081 --workers 1 || status=$?
+        # Explicit opt-in binding for Docker Desktop to reach the native host worker. A memory restart must not wait
+        # forever for a connection that stays open (Docker Desktop's proxy keeps streamed MP3 responses alive), so
+        # cut graceful shutdown short after 30 seconds.
+        .venv/bin/python -m uvicorn app.main:app --host "${TTS_HOST:-0.0.0.0}" --port 5081 --workers 1 \
+            --timeout-graceful-shutdown 30 || status=$?
         [[ -f "$TTS_RESTART_FILE" ]] || exit "$status"
         rm -f "$TTS_RESTART_FILE"
         echo "Restarting the worker to free GPU memory; the batch resumes from its checkpoints."
